@@ -1,0 +1,15 @@
+[Unit]
+Description=ADF Scan Watcher — auto-scan and upload to Paperless-ngx
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=admin
+EnvironmentFile=/etc/scanbridge.env
+ExecStart=/usr/local/bin/scan-watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

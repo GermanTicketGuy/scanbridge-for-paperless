@@ -1,0 +1,17 @@
+# Local config with secrets — never commit
+.env
+scanbridge.env
+
+# Editor / OS junk
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~
+
+# Test artifacts
+scans/
+*.pdf
+*.jpg
+*.jpeg
+*.tiff

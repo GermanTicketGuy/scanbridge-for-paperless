@@ -1,0 +1,7 @@
+[Unit]
+Description=Epson DS scanner reachability check
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/scanbridge.env
+ExecStart=/bin/bash -c 'scanimage -L 2>/dev/null | grep -qE "DS-[0-9]+" && logger -t scanner "scanner OK" || (logger -t scanner "scanner NOT reachable"; exit 1)'

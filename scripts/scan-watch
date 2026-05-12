@@ -1,0 +1,67 @@
+#!/bin/bash
+# scan-watch — daemon that polls the ADF and uploads scans to Paperless
+# Part of scanbridge-for-paperless
+
+set -uo pipefail
+
+CONFIG="/etc/scanbridge.env"
+if [ ! -f "$CONFIG" ]; then
+  echo "ERROR: $CONFIG not found. Run install.sh first." >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$CONFIG"
+
+: "${PAPERLESS_URL:?PAPERLESS_URL not set in $CONFIG}"
+: "${PAPERLESS_TOKEN:?PAPERLESS_TOKEN not set in $CONFIG}"
+
+export LD_PRELOAD="${LD_PRELOAD:-/usr/lib/arm-linux-gnueabihf/libtcmalloc_minimal.so.4}"
+
+POLL_INTERVAL="${POLL_INTERVAL:-3}"
+
+echo "[scan-watch] Watching ADF for documents..."
+echo "[scan-watch] Upload target: $PAPERLESS_URL"
+echo "[scan-watch] Poll interval: ${POLL_INTERVAL}s"
+
+while true; do
+  DEVICE=$(scanimage -L 2>/dev/null | grep -oP "epsonscan2:DS-[0-9]+:[^']+" | head -1)
+  if [ -z "$DEVICE" ]; then
+    echo "[scan-watch] Scanner not found, retrying in 10s..."
+    sleep 10
+    continue
+  fi
+
+  TMPDIR=$(mktemp -d)
+  TS=$(date +%Y%m%d-%H%M%S)
+  cd "$TMPDIR"
+
+  scanimage -d "$DEVICE" \
+    --source "${SCAN_SOURCE:-ADF}" \
+    --duplex="${SCAN_DUPLEX:-yes}" \
+    --mode "${SCAN_MODE:-Color}" \
+    --resolution "${SCAN_RESOLUTION:-300}" \
+    --format=jpeg \
+    --batch=page-%03d.jpg >/dev/null 2>&1
+
+  PAGES=$(ls page-*.jpg 2>/dev/null | wc -l)
+
+  if [ "$PAGES" -gt 0 ]; then
+    PDF="scan-${TS}.pdf"
+    img2pdf page-*.jpg -o "$PDF" 2>/dev/null
+
+    RESPONSE=$(curl -s -w "%{http_code}" -o /dev/null \
+      -X POST "${PAPERLESS_URL}/api/documents/post_document/" \
+      -H "Authorization: Token ${PAPERLESS_TOKEN}" \
+      -F "document=@${PDF}")
+
+    if [ "$RESPONSE" = "200" ]; then
+      echo "[scan-watch] $(date '+%H:%M:%S') Upload OK: ${PDF} (${PAGES} pages, $(stat -c%s "$PDF") bytes)"
+    else
+      echo "[scan-watch] $(date '+%H:%M:%S') Upload FAILED (HTTP ${RESPONSE})"
+    fi
+  fi
+
+  cd /
+  rm -rf "$TMPDIR"
+  sleep "$POLL_INTERVAL"
+done

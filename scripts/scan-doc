@@ -1,0 +1,67 @@
+#!/bin/bash
+# scan-doc — single batch scan + upload to Paperless-ngx
+# Part of scanbridge-for-paperless
+#
+# Scans all sheets currently in the ADF as one multi-page PDF and
+# uploads it to Paperless-ngx via the REST API.
+
+set -euo pipefail
+
+CONFIG="/etc/scanbridge.env"
+if [ ! -f "$CONFIG" ]; then
+  echo "ERROR: $CONFIG not found. Run install.sh first." >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$CONFIG"
+
+: "${PAPERLESS_URL:?PAPERLESS_URL not set in $CONFIG}"
+: "${PAPERLESS_TOKEN:?PAPERLESS_TOKEN not set in $CONFIG}"
+
+# Workaround for glibc heap corruption with Epson's non-free plugin on
+# modern glibc (>= 2.39). See README.md "tcmalloc workaround".
+export LD_PRELOAD="${LD_PRELOAD:-/usr/lib/arm-linux-gnueabihf/libtcmalloc_minimal.so.4}"
+
+DEVICE=$(scanimage -L 2>/dev/null | grep -oP "epsonscan2:DS-[0-9]+:[^']+" | head -1)
+if [ -z "$DEVICE" ]; then
+  echo "ERROR: No Epson DS scanner found." >&2
+  echo "Try: lsusb | grep Epson  and  scanimage -L" >&2
+  exit 1
+fi
+
+TMPDIR=$(mktemp -d)
+trap 'rm -rf "$TMPDIR"' EXIT
+
+TS=$(date +%Y%m%d-%H%M%S)
+cd "$TMPDIR"
+
+# Batch-mode: one JPG per page. --format=pdf produces only 1 page with
+# the epsonscan2 backend, so we scan to JPEG and merge with img2pdf.
+scanimage -d "$DEVICE" \
+  --source "${SCAN_SOURCE:-ADF}" \
+  --duplex="${SCAN_DUPLEX:-yes}" \
+  --mode "${SCAN_MODE:-Color}" \
+  --resolution "${SCAN_RESOLUTION:-300}" \
+  --format=jpeg \
+  --batch=page-%03d.jpg 2>&1 | tail -3
+
+PAGES=$(ls page-*.jpg 2>/dev/null | wc -l)
+if [ "$PAGES" -eq 0 ]; then
+  echo "ERROR: No pages scanned. Is paper in the ADF?" >&2
+  exit 1
+fi
+
+PDF="scan-${TS}.pdf"
+img2pdf page-*.jpg -o "$PDF" 2>/dev/null
+
+RESPONSE=$(curl -s -w "%{http_code}" -o /dev/null \
+  -X POST "${PAPERLESS_URL}/api/documents/post_document/" \
+  -H "Authorization: Token ${PAPERLESS_TOKEN}" \
+  -F "document=@${PDF}")
+
+if [ "$RESPONSE" = "200" ]; then
+  echo "OK: ${PDF} (${PAGES} pages, $(stat -c%s "$PDF") bytes) uploaded to Paperless"
+else
+  echo "ERROR: Upload failed (HTTP ${RESPONSE})" >&2
+  exit 1
+fi
